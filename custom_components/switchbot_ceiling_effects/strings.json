@@ -28,7 +28,7 @@
       "cannot_connect": "Cannot reach SwitchBot."
     },
     "abort": {
-      "no_devices": "No unconfigured RGBICWW Ceiling Light on this account.",
+      "no_devices": "No unconfigured supported lamp on this account.",
       "already_configured": "This lamp is already configured.",
       "reauth_successful": "Logged in again."
     }

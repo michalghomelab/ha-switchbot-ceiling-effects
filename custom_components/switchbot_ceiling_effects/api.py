@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 import aiohttp
@@ -313,6 +313,29 @@ class SwitchBotAccount:
             request_id_in_body=True,
         )
 
+    async def run_scene_action(
+        self, group_id: str, action: str, data: dict[str, Any]
+    ) -> None:
+        """Run one scene action right away, without saving a scene."""
+        await self.call(
+            "scene/v1/scene/testRun",
+            {
+                "sceneName": "Home Assistant",
+                "groupID": group_id,
+                "sceneType": "scene",
+                "actions": [{"optID": action, "data": data}],
+            },
+        )
+
+
+def parse_rgb(value: Any) -> tuple[int, int, int] | None:
+    """Read a color; the cloud writes it as "red:green:blue"."""
+    parts = str(value or "").split(":")
+    if len(parts) != 3 or not all(part.isdigit() for part in parts):  # noqa: PLR2004
+        return None
+    red, green, blue = (int(part) for part in parts)
+    return red, green, blue
+
 
 class Lamp:
     """
@@ -388,14 +411,6 @@ class Lamp:
             value = values.get(prop)
             return int(value) if isinstance(value, (int, float)) else None
 
-        def rgb(prop: int) -> tuple[int, int, int] | None:
-            """Read a color; the cloud writes it as "red:green:blue"."""
-            parts = str(values.get(prop) or "").split(":")
-            if len(parts) != 3 or not all(part.isdigit() for part in parts):  # noqa: PLR2004
-                return None
-            red, green, blue = (int(part) for part in parts)
-            return red, green, blue
-
         mode = number(props.color_mode)
         return LampState(
             white_on=flag(props.white_power),
@@ -403,7 +418,7 @@ class Lamp:
             white_kelvin=number(props.white_kelvin),
             color_on=flag(props.color_power),
             color_brightness=number(props.color_brightness),
-            color_rgb=rgb(props.color_rgb),
+            color_rgb=parse_rgb(values.get(props.color_rgb)),
             effect_running=None if mode is None else mode == props.effect_mode,
         )
 
@@ -521,3 +536,170 @@ class Lamp:
     async def turn_off_color_light(self) -> None:
         """Turn the color light off and leave the main white light as it is."""
         await self.switch_color_light(on=False)
+
+
+class SceneLamp(Lamp):
+    """
+    A lamp that is driven by scene actions, through the cloud only.
+
+    An action always carries the whole look, so the last state, color and
+    effect are kept to fill in what a command does not set. The lamp is one
+    light: white and color are two modes of it, and switching off the one
+    that is showing switches off the lamp.
+    """
+
+    def __init__(
+        self,
+        account: SwitchBotAccount,
+        model: LampModel,
+        mac: str,
+        group_id: str,
+        name: str,
+    ) -> None:
+        """Bind the account to one device in one group."""
+        super().__init__(account, model, mac)
+        self.group_id = group_id
+        self.name = name
+        self.state = LampState()
+        # The color light's effect, with its speed, if this integration started it.
+        self._effect: tuple[Effect, int] | None = None
+
+    async def _action(self, kind: str, value: dict[str, Any]) -> None:
+        await self.account.run_scene_action(
+            self.group_id,
+            f"{self.model.scene.action_prefix}_{kind}",
+            {
+                "deviceID": compact_mac(self.mac),
+                "deviceName": self.name,
+                "deviceType": self.model.device_type,
+                "roomName": "",
+                "value": {"0": 0, **value},  # "0": fade time, none
+            },
+        )
+
+    async def _show_color(self, brightness: int) -> None:
+        """Send the color light's look: the effect, else the last color."""
+        scene = self.model.scene
+        if self._effect:
+            effect, speed = self._effect
+            look_type, style, colors = scene.effect_type, effect.mode, effect.colors
+        else:
+            red, green, blue = self.state.color_rgb or (255, 255, 255)
+            look_type, style, speed = scene.color_type, 0, 1
+            colors = (red << 16 | green << 8 | blue,)
+        await self._action(
+            "open_custom",
+            {
+                "1": look_type,
+                "2": style,
+                "3": brightness,
+                "4": speed,
+                "5": Effect("", style, colors).params()["2"],
+            },
+        )
+        self.state = replace(
+            self.state,
+            white_on=False,
+            color_on=True,
+            color_brightness=brightness,
+            effect_running=self._effect is not None,
+        )
+
+    async def _switch_off(self) -> None:
+        await self._action("close", {})
+        self.state = replace(self.state, white_on=False, color_on=False)
+
+    async def get_state(self) -> LampState:
+        """Read back what the lamp currently reports."""
+        scene = self.model.scene
+        values = await self.account.get_properties(
+            self.mac,
+            [
+                scene.power,
+                scene.brightness,
+                scene.color_mode,
+                scene.color_rgb,
+                scene.white_kelvin,
+            ],
+        )
+        power = values.get(scene.power)
+        mode = values.get(scene.color_mode)
+        colors = values.get(scene.color_rgb) or []
+        brightness = values.get(scene.brightness)
+        known = power is not None and mode is not None
+        color = mode in scene.color_modes
+        running = None if mode is None else mode in scene.effect_modes
+        if color and not running:
+            # Something else replaced the effect, e.g. a color picked in the app.
+            self._effect = None
+        self.state = LampState(
+            white_on=bool(power) and not color if known else None,
+            white_brightness=brightness,
+            white_kelvin=values.get(scene.white_kelvin),
+            color_on=bool(power) and color if known else None,
+            color_brightness=brightness,
+            # In white mode the lamp reports white, so the last color is kept.
+            color_rgb=(parse_rgb(colors[0]) if color and colors else None)
+            or self.state.color_rgb,
+            effect_running=running,
+        )
+        return self.state
+
+    async def start_effect(self, effect: Effect, speed: int) -> None:
+        """Start an effect at the given speed."""
+        speed = max(self.model.speed_min, min(self.model.speed_max, speed))
+        self._effect = (effect, speed)
+        await self._show_color(self.state.color_brightness or 100)
+
+    async def set_speed(self, speed: int) -> None:
+        """Keep the speed of the effect started here; send it if it is showing."""
+        if self._effect is None:
+            return
+        self._effect = (self._effect[0], speed)
+        if self.state.color_on:
+            await self._show_color(self.state.color_brightness or 100)
+
+    async def set_color_brightness(self, brightness: int) -> None:
+        """Set the brightness of the color light, 1-100 %."""
+        await self._show_color(max(1, min(100, brightness)))
+
+    async def set_color_rgb(self, red: int, green: int, blue: int) -> None:
+        """Set a plain color, which ends any effect."""
+        self._effect = None
+        self.state = replace(self.state, color_rgb=(red, green, blue))
+        await self._show_color(self.state.color_brightness or 100)
+
+    async def switch_color_light(self, *, on: bool) -> None:
+        """Switch the color light; off leaves a showing white light alone."""
+        if on:
+            await self._show_color(self.state.color_brightness or 100)
+        elif self.state.color_on is not False:
+            await self._switch_off()
+
+    async def set_white(
+        self,
+        *,
+        on: bool | None,
+        brightness: int | None = None,
+        kelvin: int | None = None,
+    ) -> None:
+        """Switch to the white light, or off if the white light is showing."""
+        if on is False:
+            if self.state.white_on is not False:
+                await self._switch_off()
+            return
+        if on is None and brightness is None and kelvin is None:
+            return
+        white = self.model.white
+        brightness = max(1, min(100, brightness or self.state.white_brightness or 100))
+        kelvin = kelvin or self.state.white_kelvin or 4000
+        kelvin = max(white.min_kelvin, min(white.max_kelvin, kelvin))
+        await self._action("open_custom_light", {"1": brightness, "2": kelvin})
+        self.state = replace(
+            self.state,
+            white_on=True,
+            color_on=False,
+            white_brightness=brightness,
+            white_kelvin=kelvin,
+            effect_running=False,
+        )

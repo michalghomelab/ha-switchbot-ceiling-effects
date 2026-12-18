@@ -28,7 +28,7 @@
       "cannot_connect": "Brak połączenia z SwitchBotem."
     },
     "abort": {
-      "no_devices": "Na koncie nie ma nieskonfigurowanej lampy RGBICWW Ceiling Light.",
+      "no_devices": "Na koncie nie ma nieskonfigurowanej obsługiwanej lampy.",
       "already_configured": "Ta lampa jest już skonfigurowana.",
       "reauth_successful": "Zalogowano ponownie."
     }

@@ -482,3 +482,158 @@ def test_addresses_for_the_cloud_and_for_bluetooth() -> None:
     for written in ("AC276E591656", "ac:27:6e:59:16:56", "AC-27-6E-59-16-56"):
         assert api.compact_mac(written) == "AC276E591656"
         assert api.ble_address(written) == "AC:27:6E:59:16:56"
+
+
+def shadow_answer(shadow: dict[int, Any]) -> tuple[int, dict[str, Any]]:
+    data = {str(k): {"value": v} for k, v in shadow.items()}
+    return 200, {"resultCode": 100, "data": data}
+
+
+def scene_lamp(shadow: dict[int, Any] | None = None) -> tuple[Any, FakeSession]:
+    account, session = account_with(
+        {
+            "scene/testRun": (200, {"resultCode": 100, "data": {}}),
+            "shadow/getByIDs": shadow_answer(shadow or {}),
+        }
+    )
+    lamp = api.SceneLamp(account, models.LIGHT_BARS, "AA:11:BB:22:CC:33", "G1", "Bars")
+    if shadow:
+        asyncio.run(lamp.get_state())
+    return lamp, session
+
+
+def actions(session: FakeSession) -> list[tuple[str, dict[str, Any]]]:
+    sent = [c["json"] for c in session.calls if c["url"].endswith("testRun")]
+    return [(a["optID"], a["data"]["value"]) for s in sent for a in s["actions"]]
+
+
+PREFIX = "RGBICWW_light_bars_act_"
+WHITE_SHADOW = {835: 1, 2200: 43, 2202: 6, 2206: ["255:255:255"], 2209: 3173}
+EFFECT_SHADOW = {835: 1, 2200: 80, 2202: 7, 2206: ["220:20:60"], 2209: 3173}
+
+
+def test_scene_effect_carries_style_speed_and_colors() -> None:
+    lamp, session = scene_lamp()
+    asyncio.run(lamp.start_effect(api.Effect("Dream", 14, (0xA3E5FF, 0x73F019)), 999))
+    request = session.calls[-1]["json"]
+    assert request["groupID"] == "G1"
+    assert request["sceneType"] == "scene"
+    data = request["actions"][0]["data"]
+    assert data["deviceID"] == "AA11BB22CC33"
+    assert data["deviceType"] == "W1163000"
+    assert actions(session) == [
+        (
+            f"{PREFIX}open_custom",
+            {
+                "0": 0,
+                "1": 7,
+                "2": 14,
+                "3": 100,
+                "4": 255,
+                "5": "163:229:255+115:240:25",
+            },
+        )
+    ]
+
+
+def test_scene_speed_and_brightness_resend_the_running_effect() -> None:
+    lamp, session = scene_lamp()
+    asyncio.run(lamp.start_effect(api.Effect("Dream", 14, (0xA3E5FF,)), 100))
+    asyncio.run(lamp.set_color_brightness(30))
+    asyncio.run(lamp.set_speed(5))
+    last = actions(session)[-1][1]
+    assert (last["1"], last["2"], last["3"], last["4"]) == (7, 14, 30, 5)
+
+
+def test_scene_speed_without_an_effect_sends_nothing() -> None:
+    lamp, session = scene_lamp(WHITE_SHADOW)
+    asyncio.run(lamp.set_speed(50))
+    assert actions(session) == []
+
+
+def test_scene_plain_color() -> None:
+    lamp, session = scene_lamp(WHITE_SHADOW)
+    asyncio.run(lamp.set_color_rgb(0, 255, 16))
+    assert actions(session) == [
+        (
+            f"{PREFIX}open_custom",
+            {"0": 0, "1": 2, "2": 0, "3": 43, "4": 1, "5": "0:255:16"},
+        )
+    ]
+
+
+def test_scene_white_fills_in_and_clamps() -> None:
+    lamp, session = scene_lamp(EFFECT_SHADOW)
+    asyncio.run(lamp.set_white(on=True, kelvin=9000))
+    assert actions(session) == [
+        (f"{PREFIX}open_custom_light", {"0": 0, "1": 80, "2": 6500})
+    ]
+
+
+def test_scene_off_only_for_the_light_that_is_showing() -> None:
+    lamp, session = scene_lamp(EFFECT_SHADOW)
+    asyncio.run(lamp.set_white(on=False))
+    assert actions(session) == []
+    asyncio.run(lamp.turn_off_color_light())
+    assert actions(session) == [(f"{PREFIX}close", {"0": 0})]
+
+
+def test_scene_state_from_the_shadow() -> None:
+    lamp, _ = scene_lamp(WHITE_SHADOW)
+    assert lamp.state == api.LampState(
+        white_on=True,
+        white_brightness=43,
+        white_kelvin=3173,
+        color_on=False,
+        color_brightness=43,
+        effect_running=False,
+    )
+    lamp, _ = scene_lamp(EFFECT_SHADOW)
+    assert lamp.state.color_on is True
+    assert lamp.state.white_on is False
+    assert lamp.state.effect_running is True
+    assert lamp.state.color_rgb == (220, 20, 60)
+
+
+DREAM = ("Dream", 14, (0xA3E5FF,))
+
+
+def test_scene_speed_while_off_waits_for_the_next_switch_on() -> None:
+    lamp, session = scene_lamp()
+    asyncio.run(lamp.start_effect(api.Effect(*DREAM), 100))
+    asyncio.run(lamp.turn_off_color_light())
+    asyncio.run(lamp.set_speed(5))
+    assert actions(session)[-1][0] == f"{PREFIX}close"
+    asyncio.run(lamp.switch_color_light(on=True))
+    last = actions(session)[-1][1]
+    assert (last["1"], last["4"]) == (7, 5)
+
+
+def test_scene_color_light_resumes_the_effect_after_white() -> None:
+    lamp, session = scene_lamp()
+    asyncio.run(lamp.start_effect(api.Effect(*DREAM), 100))
+    asyncio.run(lamp.set_white(on=True))
+    asyncio.run(lamp.switch_color_light(on=True))
+    last = actions(session)[-1][1]
+    assert (last["1"], last["2"]) == (7, 14)
+
+
+def test_scene_color_light_returns_to_the_last_color_after_white() -> None:
+    lamp, session = scene_lamp()
+    asyncio.run(lamp.set_color_rgb(0, 255, 16))
+    session.routes["shadow/getByIDs"] = shadow_answer(WHITE_SHADOW)
+    asyncio.run(lamp.get_state())
+    asyncio.run(lamp.switch_color_light(on=True))
+    assert actions(session)[-1][1]["5"] == "0:255:16"
+
+
+def test_scene_plain_color_from_elsewhere_ends_the_effect() -> None:
+    lamp, session = scene_lamp()
+    asyncio.run(lamp.start_effect(api.Effect(*DREAM), 100))
+    session.routes["shadow/getByIDs"] = shadow_answer(
+        {835: 1, 2200: 50, 2202: 2, 2206: ["1:2:3"]}
+    )
+    asyncio.run(lamp.get_state())
+    asyncio.run(lamp.switch_color_light(on=True))
+    last = actions(session)[-1][1]
+    assert (last["1"], last["5"]) == (2, "1:2:3")

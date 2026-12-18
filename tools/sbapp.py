@@ -33,7 +33,7 @@ ACCOUNT = "https://account.api.switchbot.net/account/api/v1/user"
 PUBLISH = "https://publish.api.switchbot.net/publishplatform/api/v1/rn/plugin"
 SESSION = os.environ.get("SBAPP_SESSION", ".sbapp_session.json")
 # The plugin list depends on the app version; use a recent one.
-APP_VERSION = "10.11"
+APP_VERSION = "10.15"
 
 
 def post(url: str, body: dict[str, Any], headers: dict[str, str] | None = None) -> Any:
