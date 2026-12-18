@@ -11,7 +11,13 @@ from homeassistant.core import HomeAssistant  # noqa: TC002
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import Lamp, SwitchBotAccount, SwitchBotApiError, SwitchBotAuthError
+from .api import (
+    Lamp,
+    SceneLamp,
+    SwitchBotAccount,
+    SwitchBotApiError,
+    SwitchBotAuthError,
+)
 from .ble import BleBackend
 from .const import CONF_BLE_KEY, CONF_BLE_KEY_ID, CONF_DEVICE_TYPE, CONF_GROUP_ID
 from .coordinator import CeilingCoordinator
@@ -46,7 +52,11 @@ async def async_setup_entry(
         if model.ble is not None and key_id and key
         else None
     )
-    lamp = Lamp(account, model, mac, ble)
+    lamp = (
+        SceneLamp(account, model, mac, entry.data[CONF_GROUP_ID], entry.title)
+        if model.scene is not None
+        else Lamp(account, model, mac, ble)
+    )
     try:
         effects = await lamp.get_effects(entry.data[CONF_GROUP_ID])
     except SwitchBotAuthError as err:

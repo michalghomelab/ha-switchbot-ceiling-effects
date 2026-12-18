@@ -71,16 +71,41 @@ class Properties:
 
 @dataclass(frozen=True)
 class WhiteLight:
-    """Services of a lamp's main white light."""
+    """A lamp's main white light: its Kelvin range and its services, if any."""
 
-    set_brightness: int  # params {"0": brightness 1-100}
-    set_color_temp: int  # params {"0": kelvin}
-    set_brightness_color_temp: int  # params {"0": brightness, "1": kelvin}
+    set_brightness: int | None = None  # params {"0": brightness 1-100}
+    set_color_temp: int | None = None  # params {"0": kelvin}
+    set_brightness_color_temp: int | None = None  # {"0": brightness, "1": kelvin}
     # Parameters for the model's `set_power` service.
-    on_params: dict[str, Any]
-    off_params: dict[str, Any]
-    min_kelvin: int
-    max_kelvin: int
+    on_params: dict[str, Any] = field(default_factory=dict)
+    off_params: dict[str, Any] = field(default_factory=dict)
+    min_kelvin: int = 2700
+    max_kelvin: int = 6500
+
+
+@dataclass(frozen=True)
+class SceneControl:
+    """
+    A lamp the app drives with scene actions instead of thing-model services.
+
+    `scene/v1/scene/testRun` runs an action on the lamp without saving a scene.
+    """
+
+    # Prefix of the action IDs, e.g. "RGBICWW_light_bars_act".
+    action_prefix: str
+    # Property IDs the lamp reports.
+    power: int
+    brightness: int
+    color_mode: int
+    color_rgb: int
+    white_kelvin: int
+    # Look type in an `open_custom` action.
+    color_type: int = 2
+    effect_type: int = 7
+    # Values of `color_mode`: color (segments, plain, scene, music, effect) and
+    # running effect. Any other value is the white mode.
+    color_modes: tuple[int, ...] = (1, 2, 3, 4, 7)
+    effect_modes: tuple[int, ...] = (3, 7)
 
 
 @dataclass(frozen=True)
@@ -94,12 +119,12 @@ class LampModel:
     # `action` for wonder/devicestatus/v1/userExternal that lists the account's
     # preset and custom effects.
     effect_list_action: str
-    # Service IDs for command/cmd/api/v1/func/invoke.
-    set_effect: int  # params {"0": style, "1": color count, "2": "r:g:b+r:g:b"}
-    set_speed: int  # params {"0": speed}
-    set_brightness: int  # params {"0": brightness 1-100}
-    set_color_rgb: int  # params {"0": red, "1": green, "2": blue}
-    set_power: int  # params below
+    # Service IDs for command/cmd/api/v1/func/invoke; None for a `scene` lamp.
+    set_effect: int | None = None  # {"0": style, "1": count, "2": "r:g:b+r:g:b"}
+    set_speed: int | None = None  # params {"0": speed}
+    set_brightness: int | None = None  # params {"0": brightness 1-100}
+    set_color_rgb: int | None = None  # params {"0": red, "1": green, "2": blue}
+    set_power: int | None = None  # params below
     # Parameters for `set_power` that switch the color light only.
     color_on_params: dict[str, Any] = field(default_factory=dict)
     color_off_params: dict[str, Any] = field(default_factory=dict)
@@ -113,6 +138,8 @@ class LampModel:
     properties: Properties | None = None
     # Bluetooth commands; leave as None to always go through the cloud.
     ble: BleProfile | None = None
+    # Scene actions, for a lamp that has no services of its own.
+    scene: SceneControl | None = None
 
     def speed_from_percent(self, percent: float) -> int:
         """Convert a percentage to a speed inside the model's range."""
@@ -169,4 +196,22 @@ CEILING_LIGHT_2 = LampModel(
     ),
 )
 
-MODELS: dict[str, LampModel] = {m.device_type: m for m in (CEILING_LIGHT_2,)}
+# RGBICWW Light Bars ("WoRGBICWWLightBars" in the app, panel plugin Light).
+# One light with a white and a color mode. The app drives it with raw commands;
+# the cloud runs them as scene actions.
+LIGHT_BARS = LampModel(
+    device_type="W1163000",
+    name="RGBICWW Light Bars",
+    effect_list_action="getColorfulEffect",
+    white=WhiteLight(),
+    scene=SceneControl(
+        action_prefix="RGBICWW_light_bars_act",
+        power=835,
+        brightness=2200,
+        color_mode=2202,
+        color_rgb=2206,
+        white_kelvin=2209,
+    ),
+)
+
+MODELS: dict[str, LampModel] = {m.device_type: m for m in (CEILING_LIGHT_2, LIGHT_BARS)}

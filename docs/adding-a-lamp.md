@@ -139,3 +139,21 @@ MODELS = {m.device_type: m for m in (CEILING_LIGHT_2, STRIP_LIGHT_3)}
 
 Then run the tests (`.venv/bin/pytest`), restart Home Assistant and add the integration
 again; the new lamp shows up in the list.
+
+## Lamps without services of their own
+
+Newer panels (the `Light` plugin, listed from app version 10.15) drive their lamps with
+raw commands instead of thing-model services, so step 3 finds no service IDs for them;
+the RGBICWW Light Bars (`W1163000`) are one. Their cloud route is a scene action:
+
+- `scene/v1/sceneOptions/getAll` lists the actions per device type, for example
+  `RGBICWW_light_bars_act_open_custom`.
+- `scene/v1/scene/testRun` runs an action right away, without saving a scene. The value
+  of the action is built in the app's `Scene` module (`buildStripLightAction`):
+  `{"0": fade, "3": brightness, "1": type, "2": style, "4": speed, "5": "r:g:b+r:g:b"}`,
+  with type 2 for one color and 7 for an effect, or `{"0": fade, "1": brightness,
+  "2": kelvin}` for `open_custom_light`.
+- The state is in `shadow`, under property IDs of the model's own (not those of the
+  ceiling light).
+
+Set `scene=SceneControl(...)` on the `LampModel` for such a lamp.

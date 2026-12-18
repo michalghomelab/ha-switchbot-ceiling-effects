@@ -15,6 +15,9 @@ brightness and the color, where Home Assistant puts them for every light. That d
 has no speed control and no room for one, so the speed is a separate slider; put it next
 to the light on a card.
 
+It also supports the **SwitchBot RGBICWW Light Bars**, through the cloud only; see
+[Supported lamps](#supported-lamps-and-adding-more).
+
 **Commands go out over Bluetooth** when the lamp is in range of a Bluetooth adapter or
 an ESPHome proxy: local, instant, no cloud. The cloud takes over automatically when the
 lamp is out of range.
@@ -37,7 +40,7 @@ Matter or you want everything in one device.
 The public SwitchBot Cloud API v1.1 can start effects but cannot set their speed
 (`setEffectSpeedMode` returns `statusCode 160` for this lamp), and most presets run at
 the maximum speed. This integration therefore speaks to the lamp the way the SwitchBot
-app does.
+app does. The description below is that of the ceiling light.
 
 **Over Bluetooth** (preferred), through [pySwitchbot] and Home Assistant's Bluetooth
 stack, so any adapter or ESPHome proxy in range will do. The commands are the same
@@ -130,6 +133,19 @@ data:
 | Model | Device type |
 | --- | --- |
 | RGBICWW Ceiling Light | `W1162000` |
+| RGBICWW Light Bars | `W1163000` |
+
+The light bars have the same three entities, with these differences:
+
+- **Cloud only.** The app drives them with raw commands, so there are no thing-model
+  services; the integration runs a scene action instead
+  (`scene/v1/scene/testRun`, which saves no scene).
+- **One light.** White and color are two modes of the same light: switching one of
+  them on replaces the other, and switching off the one that is showing switches off
+  the lamp.
+- An action carries the whole look, so a new speed or brightness restarts the effect.
+  The lamp does not report which effect runs, so for an effect started elsewhere, or
+  before a restart of Home Assistant, a new brightness leaves only its first color.
 
 Every model is one entry in
 [`models.py`](custom_components/switchbot_ceiling_effects/models.py). To add another
